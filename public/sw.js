@@ -1,6 +1,8 @@
 // Service worker : rend l'appli installable et utilisable hors connexion.
-// Si tu modifies index.html ou app.js, change le numéro de version pour forcer la mise à jour.
-const VERSION = 'rugby-v6';
+// Les pages et scripts de l'appli sont lus sur le réseau en priorité (la copie gardée ne sert qu'hors connexion ou si le
+// réseau est trop lent) : une nouvelle version déployée s'affiche donc d'elle-même, sans toucher à ce numéro.
+// (Changer ce numéro vide simplement les anciennes copies.)
+const VERSION = 'rugby-v7';
 const COQUE = ['/', '/index.html', '/app.js', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/fond.webp'];
 
 self.addEventListener('install', e => {
@@ -58,6 +60,17 @@ self.addEventListener('fetch', e => {
     );
     return;
   }
-  // Fichiers de l'appli : le cache d'abord (démarrage instantané).
-  e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)));
+  // Images (logo, photo de fond) : le cache d'abord, elles ne changent presque jamais.
+  if (/\.(png|webp|jpg|jpeg|svg|ico)$/.test(url.pathname)) {
+    e.respondWith(caches.match(e.request).then(r => r || fetch(e.request).then(rep => { if (rep.ok) { const copie = rep.clone(); caches.open(VERSION).then(c => c.put(e.request, copie)); } return rep; })));
+    return;
+  }
+  // Page et scripts : le réseau d'abord (3,5 s maximum), la copie gardée en secours.
+  e.respondWith(new Promise(resolve => {
+    const secours = () => caches.match(e.request).then(r => r && resolve(r));
+    const delai = setTimeout(secours, 3500);
+    fetch(e.request)
+      .then(rep => { clearTimeout(delai); if (rep.ok) { const copie = rep.clone(); caches.open(VERSION).then(c => c.put(e.request, copie)); } resolve(rep); })
+      .catch(() => { clearTimeout(delai); caches.match(e.request).then(r => r ? resolve(r) : resolve(Response.error())); });
+  }));
 });

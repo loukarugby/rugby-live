@@ -4,7 +4,8 @@ const logo = nom => {
   const h = [...nom].reduce((t, c) => (t * 31 + c.charCodeAt(0)) % 360, 7), ini = nom.split(/[\s-]+/).map(x => x[0]).join('').slice(0, 2).toUpperCase();
   return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><circle cx="20" cy="20" r="19" fill="hsl(${h} 55% 42%)"/><text x="20" y="26" font-size="16" font-family="sans-serif" font-weight="700" text-anchor="middle" fill="#fff">${ini}</text></svg>`);
 };
-const avecLogos = m => ({ ...m, logoHome: logo(m.home), logoAway: logo(m.away) });
+const SANS_LOGO = ['Japon'];
+const avecLogos = m => ({ ...m, logoHome: SANS_LOGO.includes(m.home) ? undefined : logo(m.home), logoAway: SANS_LOGO.includes(m.away) ? undefined : logo(m.away) });
 const dans = min => new Date(Date.now() + min * 60e3).toISOString();
 const etat = [
   { competition: 'top14', league: 'Top 14', home: 'Toulouse', away: 'Racing 92', sh: 24, sa: 17, status: 'live', min: 58, start: dans(-58) },
@@ -55,7 +56,7 @@ async function getCalendrier(groupe) {
     return {
       saison, ligues: [{ id: 77, name: A, season: saison, complet: true }, { id: 51, name: S, season: saison + 1, complet: true }],
       matchs: [
-        m('a1', 77, A, 'France', 'Australie', -12), m('a2', 77, A, 'Irlande', 'Nouvelle-Zélande', -12, 15), m('a3', 77, A, 'France', 'Afrique du Sud', -5), m('a4', 77, A, 'Angleterre', 'Argentine', -5, 15),
+        m('a1', 77, A, 'France', 'Australie', -12), m('a2', 77, A, 'Irlande', 'Nouvelle-Zélande', -12, 15), m('a3', 77, A, 'France', 'Afrique du Sud', -5), m('a5', 77, A, 'Japon', 'Écosse', -5, 12), m('a4', 77, A, 'Angleterre', 'Argentine', -5, 15),
         m('s1', 51, S, 'Irlande', 'France', 70), m('s2', 51, S, 'Italie', 'Angleterre', 70, 15), m('s3', 51, S, 'Écosse', 'Pays de Galles', 71, 15),
         m('s4', 51, S, 'France', 'Italie', 84), m('s5', 51, S, 'Angleterre', 'Irlande', 84, 15), m('s6', 51, S, 'Pays de Galles', 'Écosse', 85, 15),
       ].map(avecLogos),

@@ -74,6 +74,20 @@ const AUTRES = { Postponed: 'Reporté', Suspended: 'Suspendu', Interrupted: 'Int
 
 const https = u => (typeof u === 'string' && u.startsWith('https://') ? u : undefined); // on n'affiche que des logos en https
 
+// Noms affichés : Highlightly donne parfois un nom inhabituel (« Nissa » pour Nice) et les équipes nationales en anglais.
+// On les remplace partout (matchs, calendrier, classements) pour que tout reste cohérent, y compris pour les favoris.
+// Pour en ajouter : variable NOMS_EQUIPES, par exemple {"Nissa Rugby":"Nice","Georgia":"Géorgie"}.
+const NOMS = Object.fromEntries(Object.entries({
+  'Nissa': 'Nice', 'Nissa Rugby': 'Nice',
+  'Ireland': 'Irlande', 'Wales': 'Pays de Galles', 'Scotland': 'Écosse', 'England': 'Angleterre', 'Italy': 'Italie',
+  'Australia': 'Australie', 'New Zealand': 'Nouvelle-Zélande', 'South Africa': 'Afrique du Sud', 'Argentina': 'Argentine',
+  'Japan': 'Japon', 'Fiji': 'Fidji', 'Georgia': 'Géorgie', 'Romania': 'Roumanie', 'Spain': 'Espagne', 'Germany': 'Allemagne',
+  'Belgium': 'Belgique', 'Netherlands': 'Pays-Bas', 'Russia': 'Russie', 'Chile': 'Chili', 'Namibia': 'Namibie', 'Brazil': 'Brésil',
+  'USA': 'États-Unis', 'United States': 'États-Unis', 'Switzerland': 'Suisse', 'Poland': 'Pologne', 'Hong Kong': 'Hong Kong',
+  ...(() => { try { return JSON.parse(process.env.NOMS_EQUIPES || '{}'); } catch { return {}; } })(),
+}).map(([k, v]) => [k.trim().toLowerCase(), v]));
+const nomEquipe = n => (typeof n === 'string' ? NOMS[n.trim().toLowerCase()] || n : n);
+
 const estFrance = t => String(t?.name || '').trim().toLowerCase() === 'france'; // exactement "France" (pas les -20 ans, etc.)
 const dateParis = d => new Date(d).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
 
@@ -82,7 +96,7 @@ function normaliser(g) {
   const status = d in EN_DIRECT ? 'live' : TERMINE.includes(d) ? 'ft' : d === 'Not started' ? 'up' : 'autre';
   const [sh, sa] = String(g.state?.score ?? '').split('-').map(s => parseInt(s, 10));
   return {
-    id: g.id, league: g.league?.name, home: g.homeTeam?.name, away: g.awayTeam?.name,
+    id: g.id, league: g.league?.name, home: nomEquipe(g.homeTeam?.name), away: nomEquipe(g.awayTeam?.name),
     scoreHome: Number.isFinite(sh) ? sh : 0, scoreAway: Number.isFinite(sa) ? sa : 0, status,
     label: status === 'live' ? EN_DIRECT[d] : status === 'ft' ? 'Terminé' : status === 'up' ? 'À venir' : (AUTRES[d] || d || '—'),
     start: g.date,
@@ -261,7 +275,7 @@ async function getClassement(cle, opts = {}) {
     for (const groupe of j.groups || []) {
       for (const r of groupe.standings || []) {
         const nom = r.team?.name;
-        if (nom && !vus.has(nom)) vus.set(nom, { rang: r.position, equipe: nom, logo: https(r.team?.logo), j: r.gamesPlayed, g: r.wins, n: r.draws, p: r.loses, pts: r.points });
+        if (nom && !vus.has(nom)) vus.set(nom, { rang: r.position, equipe: nomEquipe(nom), logo: https(r.team?.logo), j: r.gamesPlayed, g: r.wins, n: r.draws, p: r.loses, pts: r.points });
       }
     }
     if (vus.size) return [...vus.values()].sort((a, b) => a.rang - b.rang);

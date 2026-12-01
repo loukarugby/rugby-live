@@ -186,7 +186,19 @@ app.get('/api/etat', (req, res) => {
   res.json({
     source: nomSource, requetes: provider.etat ? provider.etat() : null, caches: resume,
     calendrier: provider.getCalendrier ? calendrier.diagnostic() : null,
-    classements: classements.diagnostic(),
+    classements: {
+      ...classements.diagnostic(),
+      // ce que le serveur a en mémoire, et le nombre de matchs que ce classement compte (somme des "joués" ÷ 2) :
+      // à comparer avec le calendrier pour savoir si c'est Highlightly qui est en retard
+      enCache: Object.fromEntries(Object.entries(caches).filter(([n, c]) => n.startsWith('classement-') && c.donnees).map(([n, c]) => [n.slice(11), {
+        misAJourLe: new Date(c.at).toISOString(), equipes: c.donnees.length, matchsComptes: c.donnees.reduce((t, r) => t + (+r.j || 0), 0) / 2,
+        matchsTerminesSelonCalendrier: (() => {
+          const m = /^ligue-(\d+)$/.exec(n.slice(11));
+          const l = m ? calendrier.lire('france').matchs.filter(x => String(x.ligueId) === m[1]) : calendrier.lire(n.slice(11)).matchs;
+          return l.filter(x => x.status === 'ft').length;
+        })(),
+      }])),
+    },
     notifications: { actives: notifs.actif(), abonnes: notifs.nombre() },
   });
 });

@@ -1,7 +1,7 @@
 // Frontend : demande les données à NOTRE backend (/api/...) et les affiche.
 const COMPS = [['top14', 'Top 14'], ['prod2', 'Pro D2'], ['france', 'XV de France']];
 let comp = 'top14', vue = 'matchs', matchs = null, classements = {}, classErr = {}, maj = null, erreur = false;
-let cal = {}, calErr = {}, calAt = {}, journeeChoisie = {}; // calendrier de la saison, par compétition
+let cal = {}, calErr = {}, calAt = {}, calRelance = {}, journeeChoisie = {}; // calendrier de la saison, par compétition
 const $ = s => document.querySelector(s);
 const TOUS_CHAMPS = [['top14', 'Top 14'], ['prod2', 'Pro D2'], ['france', 'XV de France']];
 const MAX_FAVORIS = 8;
@@ -22,6 +22,7 @@ async function majMatchs() {
 async function majCalendrier(k = comp) {
   try { cal[k] = await charger('/api/calendrier?comp=' + k); calErr[k] = null; calAt[k] = Date.now(); }
   catch (e) { calErr[k] = e.message; }
+  if (cal[k]?.enCours && !calRelance[k]) calRelance[k] = setTimeout(() => { calRelance[k] = null; majCalendrier(k); }, 3000); // le serveur est en train de le charger : on revient voir dans 3 s
   render();
   if (vue === 'classement' && comp === 'france' && k === 'france' && !classements[cleClass()]) majClassement(); // le classement attendait la liste des compétitions
 }
@@ -54,12 +55,24 @@ function onglets(el, items, courant, fn) {
   });
 }
 
+// Logo d'une équipe. Sans logo (ou si l'image ne charge pas), on affiche un rond de couleur avec ses initiales.
+const initiales = n => { const mots = String(n || '?').trim().split(/[\s-]+/).filter(Boolean); return (mots.length > 1 ? mots[0][0] + mots[1][0] : String(n || '?').trim().slice(0, 2)).toUpperCase(); };
+const teinte = n => [...String(n)].reduce((t, c) => (t * 31 + c.charCodeAt(0)) % 360, 7);
+const logoHtml = (nom, url, classe = 'lg') => url
+  ? `<img class="${classe}" src="${esc(url)}" alt="" loading="lazy" data-n="${esc(nom)}" onerror="logoErreur(this)">`
+  : `<span class="${classe} ph" style="background:hsl(${teinte(nom)} 45% 38%)">${esc(initiales(nom))}</span>`;
+function logoErreur(img) { // appelée par l'image quand elle ne charge pas
+  const r = document.createElement('span');
+  r.className = img.className + ' ph'; r.style.background = `hsl(${teinte(img.dataset.n)} 45% 38%)`; r.textContent = initiales(img.dataset.n);
+  img.replaceWith(r);
+}
+
 function ligne(m, avecLigue) {
   const heure = new Date(m.start).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
   const centre = m.status === 'up' ? heure : m.status === 'autre' ? '–' : `${esc(m.scoreHome)} - ${esc(m.scoreAway)}`;
-  const pied = m.status === 'live' ? `● ${esc(m.label)}` : esc(m.label) + (avecLigue && m.league ? ` · ${esc(m.league)}` : '');
-  const lg = u => u ? `<img class="lg" src="${esc(u)}" alt="" width="24" height="24" loading="lazy" onerror="this.remove()">` : '';
-  return `<div class="m ${esc(m.status)}${m.fr ? ' fr' : ''}"><div class="t">${lg(m.logoHome)}<span>${esc(m.home)}</span></div><div class="sc">${centre}<small>${pied}</small></div><div class="t a">${lg(m.logoAway)}<span>${esc(m.away)}</span></div></div>`;
+  const pied = m.status === 'live' ? `● ${esc(m.label)}` : esc(m.label);
+  const comp = avecLigue && m.league ? `<div class="pl">${esc(m.league)}</div>` : ''; // sur sa propre ligne : un long nom de compétition n'écrase plus les équipes
+  return `<div class="m ${esc(m.status)}${m.fr ? ' fr' : ''}"><div class="t">${logoHtml(m.home, m.logoHome)}<span>${esc(m.home)}</span></div><div class="sc">${centre}<small>${pied}</small></div><div class="t a">${logoHtml(m.away, m.logoAway)}<span>${esc(m.away)}</span></div>${comp}</div>`;
 }
 
 // Logo d'une équipe : celui du classement s'il existe, sinon celui trouvé dans ses matchs (même équipe, même nom).
@@ -78,14 +91,27 @@ function logoEquipe(nom, direct, carte) {
 }
 
 const logosDemandes = {};
+// Le calendrier sert ici à deux choses : les logos manquants et la vérification du classement (voir noteRetard).
+// Il est chargé une seule fois par compétition et par session.
+function assurerCalendrier() { if (!logosDemandes[comp]) { logosDemandes[comp] = true; if (!calendrierAJour(comp)) majCalendrier(comp); } }
+
+// Compare le nombre de matchs que compte le classement avec le nombre de matchs terminés du calendrier :
+// si le classement en compte moins, c'est Highlightly qui n'a pas encore mis son classement à jour.
+function noteRetard(rows) {
+  const source = comp === 'france' ? cal.france : cal[comp];
+  if (!source?.complet) return '';
+  const id = ligueChoisie();
+  const finis = source.matchs.filter(m => m.status === 'ft' && (comp !== 'france' || m.ligueId === id)).length;
+  const comptes = rows.reduce((t, r) => t + (+r.j || 0), 0) / 2;
+  if (!(finis - comptes >= 1)) return '';
+  return `<p class="alerte">⚠️ Le classement fourni par Highlightly semble en retard : il compte ${esc(Math.round(comptes))} matchs joués, le calendrier en compte ${esc(finis)}. L’appli le redemande chaque matin ; il se corrigera dès que Highlightly l’aura mis à jour.</p>`;
+}
 function tableau(rows, qual) {
   const carte = logosParNom();
   const logos = rows.map(r => logoEquipe(r.equipe, r.logo, carte));
   // Aucun logo pour certaines équipes : on charge le calendrier (une fois) qui en contient.
-  if (logos.some(l => !l) && !logosDemandes[comp]) { logosDemandes[comp] = true; if (!calendrierAJour(comp)) majCalendrier(comp); }
-  const lg = u => u ? `<img class="lg p" src="${esc(u)}" alt="" width="22" height="22" loading="lazy" onerror="this.remove()">` : '<span class="lg p"></span>';
   return `<div class="wrap"><table><thead><tr><th>#</th><th>Équipe</th><th>J</th><th>G</th><th>N</th><th>P</th><th>Pts</th></tr></thead><tbody>${
-    rows.map((r, i) => `<tr class="${i < qual ? 'qual' : ''}${normNom(r.equipe) === 'france' ? ' fr' : ''}"><td>${esc(r.rang)}</td><td><div class="eq">${lg(logos[i])}<span>${esc(r.equipe)}</span></div></td><td>${esc(r.j)}</td><td>${esc(r.g)}</td><td>${esc(r.n)}</td><td>${esc(r.p)}</td><td>${esc(r.pts)}</td></tr>`).join('')}</tbody></table></div>`;
+    rows.map((r, i) => `<tr class="${i < qual ? 'qual' : ''}${normNom(r.equipe) === 'france' ? ' fr' : ''}"><td>${esc(r.rang)}</td><td><div class="eq">${logoHtml(r.equipe, logos[i], 'lg p')}<span>${esc(r.equipe)}</span></div></td><td>${esc(r.j)}</td><td>${esc(r.g)}</td><td>${esc(r.n)}</td><td>${esc(r.p)}</td><td>${esc(r.pts)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 // --- Calendrier de la saison et derniers résultats ---
@@ -252,7 +278,8 @@ function render() {
       const l = liguesFrance();
       if (l.length) h += `<div class="pager un"><select id="selLigue" aria-label="Choisir la compétition">${l.map(x => `<option value="${x.id}" ${x.id === ligueChoisie() ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>`;
     }
-    h += rows?.length ? tableau(rows, { top14: 6, prod2: 2 }[comp])
+    if (comp !== 'france') assurerCalendrier();
+    h += rows?.length ? tableau(rows, { top14: 6, prod2: 2 }[comp]) + noteRetard(rows)
       : rows ? '<div class="vide">Cette compétition n’a pas de classement (matchs isolés).</div>'
       : `<div class="vide">${k && classErr[k] ? 'Classement indisponible : ' + esc(classErr[k]) : comp === 'france' && !k && calErr.france ? 'Compétitions du XV de France indisponibles : ' + esc(calErr.france) : 'Chargement…'}</div>`;
   } else {
@@ -449,4 +476,10 @@ setInterval(() => { if (vue === 'classement' && document.visibilityState === 'vi
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') rafraichir(); });
 addEventListener('online', rafraichir); addEventListener('offline', render);
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+if ('serviceWorker' in navigator) {
+  // Quand une nouvelle version de l'appli prend le relais, la page se recharge une fois toute seule.
+  const dejaInstallee = !!navigator.serviceWorker.controller;
+  let rechargee = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (dejaInstallee && !rechargee) { rechargee = true; location.reload(); } });
+  navigator.serviceWorker.register('/sw.js').then(reg => reg.update()).catch(() => {});
+}
