@@ -20,9 +20,14 @@ const RETRY_S = +process.env.RETRY_CALENDRIER_S || 900;
 const DUREE_MATCH = 3 * 3600e3; // coup d'envoi + 3 h : le match est forcément terminé
 
 function creerCalendrier({ provider }) {
-  const groupes = (stockage.lire(FICHIER) || {}).groupes || {}; // groupe → { at, saison, matchs }
+  const groupes = (stockage.lire(FICHIER) || {}).groupes || {}; // groupe → { at, saison, matchs, ligues? }
   const etat = {};                                              // groupe → { enCours, erreur, echecs, essai }
   const suivi = g => (etat[g] ||= { enCours: false, erreur: null, echecs: 0, essai: 0 });
+
+  // Le XV de France joue dans plusieurs compétitions (Six Nations, tests d'automne...) : le fournisseur a besoin de
+  // les connaître pour demander leurs matchs du jour (voir providers/highlightly.js).
+  const publierLigues = () => { if (groupes.france && provider.definirLiguesFrance) provider.definirLiguesFrance(groupes.france); };
+  publierLigues();
 
   let timer = null;
   const sauver = () => stockage.ecrire(FICHIER, { groupes });
@@ -32,6 +37,7 @@ function creerCalendrier({ provider }) {
   function perime(g, maintenant = Date.now()) {
     const c = groupes[g];
     if (!c) return true;
+    if (g === 'france' && !c.ligues) return true; // calendrier d'une ancienne version : sans les compétitions complètes
     if (maintenant - c.at > AGE_MAX_S * 1000) return true;
     return c.matchs.some(m => {
       const fin = new Date(m.start).getTime() + DUREE_MATCH;
@@ -45,9 +51,10 @@ function creerCalendrier({ provider }) {
     try {
       const b = provider.budget && provider.budget();
       if (b && b.restant <= RESERVE) throw new Error('quota du jour presque épuisé : le calendrier sera demandé plus tard');
-      const { saison, matchs } = await provider.getCalendrier(g);
+      const { saison, matchs, ligues } = await provider.getCalendrier(g);
       matchs.sort((a, b2) => new Date(a.start) - new Date(b2.start));
-      groupes[g] = { at: Date.now(), saison, matchs };
+      groupes[g] = { at: Date.now(), saison, matchs, ...(ligues ? { ligues } : {}) };
+      if (g === 'france') publierLigues();
       s.erreur = null; s.echecs = 0;
       sauver();
     } catch (e) {
@@ -63,7 +70,7 @@ function creerCalendrier({ provider }) {
     const pause = Math.min(RETRY_S * 2 ** Math.max(0, s.echecs - 1), 6 * 3600) * 1000;
     if (!s.enCours && perime(g) && Date.now() - s.essai >= (s.erreur ? pause : 0)) remplir(g);
     const c = groupes[g];
-    return { saison: c ? c.saison : null, majServeur: c ? new Date(c.at).toISOString() : null, matchs: c ? c.matchs : [], complet: !!c, enCours: s.enCours, erreur: s.erreur };
+    return { saison: c ? c.saison : null, ligues: c?.ligues || [], majServeur: c ? new Date(c.at).toISOString() : null, matchs: c ? c.matchs : [], complet: !!c, enCours: s.enCours, erreur: s.erreur };
   }
 
   // Recopie dans le calendrier les statuts et scores vus en direct (matchs du jour) : zéro requête.
@@ -81,12 +88,28 @@ function creerCalendrier({ provider }) {
     if (change) sauverPlusTard();
   }
 
+  // Compétitions où joue le XV de France cette saison : [{ id, name, season, complet }]
+  const liguesFrance = () => groupes.france?.ligues || [];
+
+  // Un match de cette compétition s'est-il terminé depuis `depuis` ? true / false, ou null si le calendrier n'est pas connu.
+  // (cle = top14 | prod2 | ligue-<id> ; sert à décider s'il faut redemander un classement, voir classements.js)
+  function matchsFinisDepuis(cle, depuis, maintenant = Date.now()) {
+    const ligue = /^ligue-(\d+)$/.exec(cle);
+    const c = ligue ? groupes.france : groupes[cle];
+    if (!c) return null;
+    return c.matchs.some(m => {
+      if (ligue && String(m.ligueId) !== ligue[1]) return false;
+      const debut = new Date(m.start).getTime();
+      return debut > depuis && debut + DUREE_MATCH <= maintenant;
+    });
+  }
+
   const diagnostic = () => Object.fromEntries(GROUPES.map(g => [g, {
     matchs: groupes[g] ? groupes[g].matchs.length : 0, saison: groupes[g]?.saison ?? null,
     misAJour: groupes[g] ? new Date(groupes[g].at).toISOString() : null, enCours: suivi(g).enCours, erreur: suivi(g).erreur, echecs: suivi(g).echecs,
   }]));
 
-  return { lire, fusionner, perime, diagnostic, groupes: GROUPES };
+  return { lire, fusionner, perime, diagnostic, liguesFrance, matchsFinisDepuis, groupes: GROUPES };
 }
 
 module.exports = { creerCalendrier };

@@ -73,7 +73,7 @@ async function lire(nom, charger, ttl, verifierJour) {
 }
 
 const calendrier = creerCalendrier({ provider });
-const classements = creerClassements();
+const classements = creerClassements({ sonde: (cle, depuis, maintenant) => calendrier.matchsFinisDepuis(cle, depuis, maintenant) });
 // On retrouve les classements sauvegardés (si le disque a survécu au redémarrage)
 for (const [cle, v] of Object.entries(classements.relire())) {
   caches['classement-' + cle] = { donnees: v.donnees, at: v.at, essai: 0, erreur: null, jour: null };
@@ -90,10 +90,11 @@ async function lireClassement(cle) {
   const avant = caches[nom]?.at;
   const c = await lire(nom, async () => {
     const ancien = caches[nom];
-    const pourUnMatch = !!ancien && classements.perimeParMatch(cle, ancien, Date.now());
+    const parUnMatch = classements.pourUnMatch(cle, ancien, Date.now());
     const anciennes = ancien?.donnees;
-    const nouvelles = await provider.getClassement(cle);
-    classements.apres(cle, anciennes, nouvelles, pourUnMatch);
+    const ligue = calendrier.liguesFrance().find(l => 'ligue-' + l.id === cle); // compétition du XV de France : on connaît sa saison
+    const nouvelles = await provider.getClassement(cle, { season: ligue?.season });
+    classements.apres(cle, anciennes, nouvelles, parUnMatch);
     return nouvelles;
   }, c => classements.perime(cle, c) ? 0 : Number.MAX_SAFE_INTEGER);
   if (c.at !== avant) classements.sauver();
@@ -119,11 +120,12 @@ app.get('/api/calendrier', (req, res) => {
   res.json(calendrier.lire(comp));
 });
 
-// Un classement à la fois (?comp=top14 | prod2 | sixnations) : on ne dépense une requête
-// que pour le classement que l'utilisateur ouvre vraiment.
+// Un classement à la fois (?comp=top14 | prod2 | ligue-<id> pour une compétition du XV de France) : on ne dépense
+// une requête que pour le classement que l'utilisateur ouvre vraiment. Réponse vide = cette compétition n'a pas de classement.
 app.get('/api/classements', async (req, res) => {
   const cle = String(req.query.comp || '');
-  if (!['top14', 'prod2', 'sixnations'].includes(cle)) return res.status(400).json({ erreur: 'Compétition inconnue' });
+  const ligue = /^ligue-(\d+)$/.exec(cle);
+  if (!['top14', 'prod2'].includes(cle) && !(ligue && calendrier.liguesFrance().some(l => l.id === +ligue[1]))) return res.status(400).json({ erreur: 'Compétition inconnue' });
   const c = await lireClassement(cle);
   if (!c.donnees) return res.status(503).json({ erreur: c.erreur || 'Données indisponibles' });
   res.json(c.donnees);

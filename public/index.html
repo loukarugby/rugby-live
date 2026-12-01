@@ -29,9 +29,14 @@ nav.sec button[aria-selected="true"]{background:var(--tx);color:var(--bg);border
 button:focus-visible{outline:3px solid var(--fr);outline-offset:2px}
 h2{font:700 17px system-ui,sans-serif;margin:18px 0 8px;color:var(--mut)}
 .m{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px;background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:12px;margin-bottom:8px}
-.m .t{font-weight:600;display:flex;align-items:center;gap:6px;min-width:0}.m .t.a{flex-direction:row-reverse;text-align:right}
-.m .t span{min-width:0;overflow-wrap:break-word;font-size:14px;line-height:1.2}
-.lg{width:24px;height:24px;object-fit:contain;flex:none}
+.m .t{font-weight:600;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;min-width:0;text-align:center}
+.m .t span{min-width:0;max-width:100%;overflow-wrap:break-word;font-size:14px;line-height:1.2}
+.lg{width:36px;height:36px;object-fit:contain;flex:none}
+.m.fr{border-left:4px solid var(--fr)}
+.eq{display:flex;align-items:center;gap:8px;min-width:0}
+.lg.p{width:22px;height:22px;display:inline-block}
+tr.fr td:nth-child(2){color:var(--fr);font-weight:700}
+.pager.un{grid-template-columns:1fr}
 .sc{font:800 24px/1 system-ui,sans-serif;text-align:center;min-width:76px;font-variant-numeric:tabular-nums}
 .sc small{display:block;font:400 13px system-ui,sans-serif;color:var(--mut);margin-top:3px}
 .m.live{border-color:var(--live)}.m.live .sc small{color:var(--live);font-weight:600}

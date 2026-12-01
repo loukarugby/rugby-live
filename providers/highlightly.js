@@ -9,7 +9,6 @@ const MAX = +process.env.MAX_REQUETES_JOUR || 90; // garde-fou local pour ne pas
 const LIGUES = {
   top14: { nom: process.env.TOP14_NAME || 'Top 14', pays: 'France', id: +process.env.TOP14_LEAGUE_ID || null },
   prod2: { nom: process.env.PROD2_NAME || 'Pro D2', pays: 'France', id: +process.env.PROD2_LEAGUE_ID || null },
-  sixnations: { nom: process.env.SIXNATIONS_NAME || 'Six Nations', pays: null, id: +process.env.SIXNATIONS_LEAGUE_ID || null },
 };
 
 let jour = null, compteur = 0, restantApi = null, derniereErreur = null;
@@ -75,6 +74,9 @@ const AUTRES = { Postponed: 'Reporté', Suspended: 'Suspendu', Interrupted: 'Int
 
 const https = u => (typeof u === 'string' && u.startsWith('https://') ? u : undefined); // on n'affiche que des logos en https
 
+const estFrance = t => String(t?.name || '').trim().toLowerCase() === 'france'; // exactement "France" (pas les -20 ans, etc.)
+const dateParis = d => new Date(d).toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+
 function normaliser(g) {
   const d = g.state?.description;
   const status = d in EN_DIRECT ? 'live' : TERMINE.includes(d) ? 'ft' : d === 'Not started' ? 'up' : 'autre';
@@ -85,6 +87,8 @@ function normaliser(g) {
     label: status === 'live' ? EN_DIRECT[d] : status === 'ft' ? 'Terminé' : status === 'up' ? 'À venir' : (AUTRES[d] || d || '—'),
     start: g.date,
     logoHome: https(g.homeTeam?.logo), logoAway: https(g.awayTeam?.logo),
+    ligueId: g.league?.id,
+    fr: estFrance(g.homeTeam) || estFrance(g.awayTeam) || undefined, // le XV de France joue ce match
     journee: g.week ? String(g.week) : undefined, // numéro de journée (championnats)
   };
 }
@@ -95,15 +99,28 @@ async function matchsDuJour(params, date = new Date().toLocaleDateString('sv-SE'
   return j.data || [];
 }
 
-// Un "groupe" = top14, prod2 ou france (home + away). Renvoie les matchs normalisés d'un jour (aujourd'hui par défaut).
+// Compétitions où joue le XV de France cette saison, avec les jours où elles ont un match (fournies par calendrier.js).
+// Tant qu'on ne les connaît pas, on se rabat sur la recherche par nom d'équipe.
+let liguesFrance = null; // [{ id, name, season, complet, jours:Set<AAAA-MM-JJ> }]
+function definirLiguesFrance(entree) {
+  const l = entree?.ligues || [];
+  liguesFrance = l.length ? l.map(x => ({ ...x, jours: new Set((entree.matchs || []).filter(m => m.ligueId === x.id).map(m => dateParis(m.start))) })) : null;
+}
+
+// Un "groupe" = top14, prod2 ou france. Renvoie les matchs normalisés d'un jour (aujourd'hui par défaut).
 async function matchsGroupe(groupe, date) {
   if (groupe === 'france') {
-    // XV de France : tous les matchs où la France joue (à domicile ou à l'extérieur)
+    // Compétitions du XV de France : TOUS les matchs du jour de ces compétitions (pas seulement ceux de la France).
     const vus = new Set(), out = [];
-    for (const p of [{ homeTeamName: 'France' }, { awayTeamName: 'France' }]) {
-      for (const g of await matchsDuJour(p, date)) {
-        if (!vus.has(g.id)) { vus.add(g.id); out.push(normaliser(g)); }
-      }
+    const ajouter = g => { if (!vus.has(g.id)) { vus.add(g.id); out.push(normaliser(g)); } };
+    const parNom = async () => { for (const p of [{ homeTeamName: 'France' }, { awayTeamName: 'France' }]) (await matchsDuJour(p, date)).forEach(ajouter); };
+    if (!liguesFrance) { await parNom(); return out; }
+    const jour = date || dateParis(new Date());
+    let nomFait = false;
+    for (const l of liguesFrance) {
+      if (!l.jours.has(jour)) continue;                       // pas de match ce jour-là dans cette compétition : 0 requête
+      if (l.complet) (await matchsDuJour({ leagueId: l.id }, date)).forEach(ajouter);
+      else if (!nomFait) { nomFait = true; await parNom(); }  // compétition fourre-tout : on ne garde que les matchs de la France
     }
     return out;
   }
@@ -163,22 +180,59 @@ async function calendrierLigue(groupe) {
   return { saison, matchs: [...recus.values()].filter(m => Number(m.league?.season) === saison).map(normaliser) };
 }
 
-// XV de France : pas de ligue unique (Six Nations, tests d'automne, tournées...). On demande ses matchs à domicile
-// puis à l'extérieur (2 requêtes, la page la plus récente suffit) et on garde la saison du 1er juillet au 30 juin.
+// Saison complète d'une compétition (tous les matchs, de toutes les équipes). Renvoie null pour une compétition
+// "fourre-tout" (par exemple tous les matchs internationaux de l'année) : on ne garde alors que les matchs de la France.
+const MAX_MATCHS_COMPETITION = +process.env.MAX_MATCHS_COMPETITION || 80;
+const MAX_LIGUES_FRANCE = 3;
+async function saisonComplete(id, saison) {
+  const dedans = new Map();
+  for (let page = 0; page < 2; page++) {
+    const j = await appel('/matches', { leagueId: id, limit: 100, offset: page * 100 });
+    const data = j.data || [];
+    data.forEach(m => { if (Number(m.league?.season) === saison) dedans.set(m.id, m); });
+    const total = j.pagination?.totalCount;
+    if (data.some(m => Number(m.league?.season) < saison) || data.length < 100 || (Number.isFinite(total) && (page + 1) * 100 >= total)) {
+      return dedans.size <= MAX_MATCHS_COMPETITION ? [...dedans.values()] : null;
+    }
+  }
+  return null;
+}
+
+// XV de France : pas de ligue unique (Six Nations, tests d'automne, tournées...). Étapes :
+//  1. ses matchs à domicile puis à l'extérieur (2 requêtes), saison du 1er juillet au 30 juin ;
+//  2. les compétitions auxquelles ces matchs appartiennent (3 au plus) ;
+//  3. pour chacune, tous ses matchs de la saison (1 ou 2 requêtes) : on voit ainsi les résultats et le calendrier
+//     des autres équipes. Une compétition fourre-tout reste limitée aux matchs de la France.
 async function calendrierFrance() {
   const n = new Date();
   const annee = n.getUTCMonth() >= 6 ? n.getUTCFullYear() : n.getUTCFullYear() - 1;
   const debut = Date.UTC(annee, 6, 1), fin = Date.UTC(annee + 1, 6, 1);
-  const france = x => String(x?.name || '').trim().toLowerCase() === 'france'; // exactement "France" (pas les -20 ans, etc.)
   const recus = new Map();
   for (const p of [{ homeTeamName: 'France' }, { awayTeamName: 'France' }]) {
     const j = await appel('/matches', { ...p, limit: 100 });
     for (const g of j.data || []) {
       const t = new Date(g.date).getTime();
-      if ((france(g.homeTeam) || france(g.awayTeam)) && t >= debut && t < fin) recus.set(g.id, g);
+      if ((estFrance(g.homeTeam) || estFrance(g.awayTeam)) && t >= debut && t < fin) recus.set(g.id, g);
     }
   }
-  return { saison: annee, matchs: [...recus.values()].map(normaliser) };
+  const ligues = new Map();
+  for (const g of [...recus.values()].sort((a, b) => new Date(a.date) - new Date(b.date))) {
+    const l = g.league;
+    if (!l?.id) continue;
+    if (!ligues.has(l.id)) ligues.set(l.id, { id: l.id, name: l.name, season: Number(l.season), complet: false, nb: 0 });
+    ligues.get(l.id).nb++;
+  }
+  const tous = new Map(recus);
+  for (const l of [...ligues.values()].sort((a, b) => b.nb - a.nb).slice(0, MAX_LIGUES_FRANCE)) {
+    try {
+      const complete = await saisonComplete(l.id, l.season);
+      if (complete) { complete.forEach(g => tous.set(g.id, g)); l.complet = true; }
+    } catch (e) {
+      if (/Budget|quota/i.test(e.message)) throw e;            // plus de requêtes : on ne garde pas un calendrier incomplet
+      console.error(`[calendrier France] ${l.name} : ${e.message}`);
+    }
+  }
+  return { saison: annee, matchs: [...tous.values()].map(normaliser), ligues: [...ligues.values()].map(({ nb, ...l }) => l) };
 }
 
 function getCalendrier(groupe) {
@@ -187,23 +241,33 @@ function getCalendrier(groupe) {
   throw new Error('Compétition inconnue : ' + groupe);
 }
 
-async function getClassement(cle) {
-  if (!LIGUES[cle]) throw new Error('Compétition inconnue : ' + cle);
-  const { id, saisons } = await infosLigue(cle);
-  if (!saisons.length) throw new Error(`Aucune saison connue pour ${LIGUES[cle].nom} (ligue ${id})`);
-  // On essaie la saison la plus récente, puis la précédente si le classement est vide
-  for (const season of saisons.slice(0, 2)) {
+// Classement d'une compétition : top14, prod2, ou "ligue-<id>" (compétitions du XV de France, saison donnée par `opts`).
+async function getClassement(cle, opts = {}) {
+  const ligue = /^ligue-(\d+)$/.exec(cle);
+  let id, saisons;
+  if (ligue) {
+    if (!Number.isFinite(opts.season)) throw new Error('Saison inconnue pour la compétition ' + cle);
+    id = +ligue[1]; saisons = [opts.season];                     // 1 seule requête : pas de saison précédente à essayer
+  } else {
+    if (!LIGUES[cle]) throw new Error('Compétition inconnue : ' + cle);
+    const infos = await infosLigue(cle);
+    id = infos.id;
+    if (!infos.saisons.length) throw new Error(`Aucune saison connue pour ${LIGUES[cle].nom} (ligue ${id})`);
+    saisons = infos.saisons.slice(0, 2);                          // la saison la plus récente, puis la précédente si le classement est vide
+  }
+  for (const season of saisons) {
     const j = await appel('/standings', { leagueId: id, season });
     const vus = new Map();
     for (const groupe of j.groups || []) {
       for (const r of groupe.standings || []) {
         const nom = r.team?.name;
-        if (nom && !vus.has(nom)) vus.set(nom, { rang: r.position, equipe: nom, j: r.gamesPlayed, g: r.wins, n: r.draws, p: r.loses, pts: r.points });
+        if (nom && !vus.has(nom)) vus.set(nom, { rang: r.position, equipe: nom, logo: https(r.team?.logo), j: r.gamesPlayed, g: r.wins, n: r.draws, p: r.loses, pts: r.points });
       }
     }
     if (vus.size) return [...vus.values()].sort((a, b) => a.rang - b.rang);
   }
-  throw new Error(`Classement vide pour ${LIGUES[cle].nom} (ligue ${id}, saisons ${saisons.slice(0, 2).join(' / ')})`);
+  if (ligue) return []; // beaucoup de compétitions (tests d'automne...) n'ont tout simplement pas de classement
+  throw new Error(`Classement vide pour ${LIGUES[cle].nom} (ligue ${id}, saisons ${saisons.join(' / ')})`);
 }
 
-module.exports = { getMatchs, getCalendrier, getClassement, etat, budget };
+module.exports = { getMatchs, getCalendrier, getClassement, definirLiguesFrance, etat, budget };

@@ -23,12 +23,23 @@ async function majCalendrier(k = comp) {
   try { cal[k] = await charger('/api/calendrier?comp=' + k); calErr[k] = null; calAt[k] = Date.now(); }
   catch (e) { calErr[k] = e.message; }
   render();
+  if (vue === 'classement' && comp === 'france' && k === 'france' && !classements[cleClass()]) majClassement(); // le classement attendait la liste des compétitions
 }
 // Tant que le calendrier n'est pas arrivé (ou en cours de chargement) on le relit souvent, ensuite toutes les 10 minutes.
 const calendrierAJour = k => cal[k]?.complet && !cal[k].enCours && Date.now() - (calAt[k] || 0) < 10 * 60e3;
-const cleClass = () => comp === 'france' ? 'sixnations' : comp;
+// XV de France : plusieurs compétitions (Six Nations, tests d'automne...), chacune avec son propre classement.
+let ligueClass = null; // identifiant de la compétition choisie dans l'onglet Classement du XV de France
+const liguesFrance = () => cal.france?.ligues || [];
+function ligueChoisie() {
+  const l = liguesFrance();
+  if (!l.length) return null;
+  if (l.some(x => x.id === ligueClass)) return ligueClass;
+  return (l.find(x => /six nations/i.test(x.name)) || l[0]).id; // par défaut : le Six Nations, sinon la première
+}
+const cleClass = () => comp !== 'france' ? comp : (ligueChoisie() ? 'ligue-' + ligueChoisie() : null);
 async function majClassement() {
   const k = cleClass();
+  if (!k) { render(); return; } // France : on attend d'abord de connaître ses compétitions (calendrier)
   try { classements[k] = await charger('/api/classements?comp=' + k); classErr[k] = null; }
   catch (e) { classErr[k] = e.message; }
   render();
@@ -48,12 +59,33 @@ function ligne(m, avecLigue) {
   const centre = m.status === 'up' ? heure : m.status === 'autre' ? '–' : `${esc(m.scoreHome)} - ${esc(m.scoreAway)}`;
   const pied = m.status === 'live' ? `● ${esc(m.label)}` : esc(m.label) + (avecLigue && m.league ? ` · ${esc(m.league)}` : '');
   const lg = u => u ? `<img class="lg" src="${esc(u)}" alt="" width="24" height="24" loading="lazy" onerror="this.remove()">` : '';
-  return `<div class="m ${esc(m.status)}"><div class="t">${lg(m.logoHome)}<span>${esc(m.home)}</span></div><div class="sc">${centre}<small>${pied}</small></div><div class="t a">${lg(m.logoAway)}<span>${esc(m.away)}</span></div></div>`;
+  return `<div class="m ${esc(m.status)}${m.fr ? ' fr' : ''}"><div class="t">${lg(m.logoHome)}<span>${esc(m.home)}</span></div><div class="sc">${centre}<small>${pied}</small></div><div class="t a">${lg(m.logoAway)}<span>${esc(m.away)}</span></div></div>`;
 }
 
+// Logo d'une équipe : celui du classement s'il existe, sinon celui trouvé dans ses matchs (même équipe, même nom).
+function logosParNom() {
+  const m = new Map();
+  const ajouter = (nom, url) => { if (nom && url) { const k = normNom(nom); if (!m.has(k)) m.set(k, url); } };
+  for (const x of [...Object.values(matchs || {}).flat(), ...Object.values(cal).flatMap(c => c?.matchs || [])]) { ajouter(x.home, x.logoHome); ajouter(x.away, x.logoAway); }
+  return m;
+}
+function logoEquipe(nom, direct, carte) {
+  if (direct) return direct;
+  const k = normNom(nom);
+  if (carte.has(k)) return carte.get(k);
+  for (const [n, u] of carte) if (n.length >= 4 && k.length >= 4 && (n.includes(k) || k.includes(n))) return u;
+  return undefined;
+}
+
+const logosDemandes = {};
 function tableau(rows, qual) {
+  const carte = logosParNom();
+  const logos = rows.map(r => logoEquipe(r.equipe, r.logo, carte));
+  // Aucun logo pour certaines équipes : on charge le calendrier (une fois) qui en contient.
+  if (logos.some(l => !l) && !logosDemandes[comp]) { logosDemandes[comp] = true; if (!calendrierAJour(comp)) majCalendrier(comp); }
+  const lg = u => u ? `<img class="lg p" src="${esc(u)}" alt="" width="22" height="22" loading="lazy" onerror="this.remove()">` : '<span class="lg p"></span>';
   return `<div class="wrap"><table><thead><tr><th>#</th><th>Équipe</th><th>J</th><th>G</th><th>N</th><th>P</th><th>Pts</th></tr></thead><tbody>${
-    rows.map((r, i) => `<tr class="${i < qual ? 'qual' : ''}"><td>${esc(r.rang)}</td><td>${esc(r.equipe)}</td><td>${esc(r.j)}</td><td>${esc(r.g)}</td><td>${esc(r.n)}</td><td>${esc(r.p)}</td><td>${esc(r.pts)}</td></tr>`).join('')}</tbody></table></div>`;
+    rows.map((r, i) => `<tr class="${i < qual ? 'qual' : ''}${normNom(r.equipe) === 'france' ? ' fr' : ''}"><td>${esc(r.rang)}</td><td><div class="eq">${lg(logos[i])}<span>${esc(r.equipe)}</span></div></td><td>${esc(r.j)}</td><td>${esc(r.g)}</td><td>${esc(r.n)}</td><td>${esc(r.p)}</td><td>${esc(r.pts)}</td></tr>`).join('')}</tbody></table></div>`;
 }
 
 // --- Calendrier de la saison et derniers résultats ---
@@ -68,7 +100,7 @@ function tranches(k) {
   const matchs = [...(cal[k]?.matchs || [])].sort((a, b) => new Date(a.start) - new Date(b.start));
   const par = new Map();
   for (const m of matchs) {
-    const cle = k === 'france' ? m.league : (m.journee ? `J${m.journee}` : `D${dateParis(m.start)}`);
+    const cle = k === 'france' ? (m.ligueId ?? m.league) : (m.journee ? `J${m.journee}` : `D${dateParis(m.start)}`);
     if (!par.has(cle)) par.set(cle, { cle, nom: k === 'france' ? m.league : (m.journee ? `Journée ${m.journee}` : `Matchs du ${jourCourt(m.start)}`), ordre: m.journee ? +m.journee : 0, matchs: [] });
     par.get(cle).matchs.push(m);
   }
@@ -122,17 +154,13 @@ function vueCalendrier() {
   i = Math.min(Math.max(i, 0), l.length - 1);
   const t = l[i];
   let h = '';
-  if (comp !== 'france' && l.length > 1) {
-    h += `<div class="pager"><button type="button" id="prec" aria-label="Journée précédente" ${i === 0 ? 'disabled' : ''}>‹</button>`
-      + `<select id="selJournee" aria-label="Choisir la journée">${l.map((x, n) => `<option value="${n}" ${n === i ? 'selected' : ''}>${esc(x.nom)} · ${esc(periode(x.matchs))}</option>`).join('')}</select>`
-      + `<button type="button" id="suiv" aria-label="Journée suivante" ${i === l.length - 1 ? 'disabled' : ''}>›</button></div>`;
+  if (l.length > 1) {
+    h += `<div class="pager"><button type="button" id="prec" aria-label="${comp === 'france' ? 'Compétition précédente' : 'Journée précédente'}" ${i === 0 ? 'disabled' : ''}>‹</button>`
+      + `<select id="selJournee" aria-label="${comp === 'france' ? 'Choisir la compétition' : 'Choisir la journée'}">${l.map((x, n) => `<option value="${n}" ${n === i ? 'selected' : ''}>${esc(x.nom)} · ${esc(periode(x.matchs))}</option>`).join('')}</select>`
+      + `<button type="button" id="suiv" aria-label="${comp === 'france' ? 'Compétition suivante' : 'Journée suivante'}" ${i === l.length - 1 ? 'disabled' : ''}>›</button></div>`;
   }
-  h += `<p class="saison">Saison ${esc(nomSaison(cal[comp].saison))}${comp === 'france' ? '' : ' · ' + esc(l.length)} ${comp === 'france' ? '' : 'journées'}</p>`;
-  if (comp === 'france') {
-    h += l.map(x => `<h2>${esc(x.nom)}</h2>` + parJour(x.matchs, false)).join('');
-  } else {
-    h += `<h2>${esc(t.nom)} <small>${esc(periode(t.matchs))}</small></h2>` + parJour(t.matchs, false);
-  }
+  h += `<p class="saison">Saison ${esc(nomSaison(cal[comp].saison))} · ${esc(l.length)} ${comp === 'france' ? 'compétition' : 'journée'}${l.length > 1 ? 's' : ''}</p>`;
+  h += `<h2>${esc(t.nom)} <small>${esc(periode(t.matchs))}</small></h2>` + parJour(t.matchs, false);
   const maj = cal[comp].majServeur ? new Date(cal[comp].majServeur).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', timeZone: 'Europe/Paris' }) : '';
   return h + `<p class="petit">Calendrier actualisé chaque semaine${maj ? ' (dernière mise à jour : ' + esc(maj) + ')' : ''} ; les scores se complètent après chaque match.</p>`;
 }
@@ -205,23 +233,28 @@ function sectionProchains() {
 function majPastille() {
   if (!matchs || !('setAppBadge' in navigator)) return;
   const favs = favoris().map(normNom), champs = notif.abonne ? champsNotif() : TOUS_CHAMPS.map(c => c[0]);
-  const n = Object.entries(matchs).reduce((t, [k, l]) => t + l.filter(m => m.status === 'live' && (champs.includes(k) || favs.some(f => joueur(m, f)))).length, 0);
+  const n = Object.entries(matchs).reduce((t, [k, l]) => t + l.filter(m => m.status === 'live' && ((champs.includes(k) && (k !== 'france' || m.fr)) || favs.some(f => joueur(m, f)))).length, 0);
   (n > 0 ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {}); // sur iPhone : nécessite l'autorisation des notifications
 }
 
 function render() {
   onglets($('#comp'), COMPS, comp, k => { comp = k; vue = 'matchs'; render(); if (!calendrierAJour(k)) majCalendrier(k); });
-  onglets($('#vue'), [['matchs', 'Matchs du jour'], ['calendrier', 'Calendrier'], ['classement', comp === 'france' ? 'Six Nations' : 'Classement']], vue, k => { vue = k; render(); if (k === 'classement') majClassement(); if (k === 'calendrier' && !calendrierAJour(comp)) majCalendrier(); });
+  onglets($('#vue'), [['matchs', 'Matchs du jour'], ['calendrier', 'Calendrier'], ['classement', 'Classement']], vue, k => { vue = k; render(); if (k === 'classement') majClassement(); if (k === 'calendrier' && !calendrierAJour(comp)) majCalendrier(); });
 
   // Si le menu des journées est ouvert, on ne reconstruit pas la page (cela le fermerait) : seul le statut est rafraîchi.
-  const figer = vue === 'calendrier' && document.activeElement?.id === 'selJournee';
+  const figer = ['selJournee', 'selLigue'].includes(document.activeElement?.id);
   let h = '';
   if (vue === 'calendrier') {
     h = vueCalendrier();
   } else if (vue === 'classement') {
-    const k = cleClass(), rows = classements[k];
-    h = rows?.length ? tableau(rows, { top14: 6, prod2: 2, france: 1 }[comp])
-      : `<div class="vide">${classErr[k] ? 'Classement indisponible : ' + esc(classErr[k]) : 'Chargement…'}</div>`;
+    const k = cleClass(), rows = k && classements[k];
+    if (comp === 'france') {
+      const l = liguesFrance();
+      if (l.length) h += `<div class="pager un"><select id="selLigue" aria-label="Choisir la compétition">${l.map(x => `<option value="${x.id}" ${x.id === ligueChoisie() ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>`;
+    }
+    h += rows?.length ? tableau(rows, { top14: 6, prod2: 2 }[comp])
+      : rows ? '<div class="vide">Cette compétition n’a pas de classement (matchs isolés).</div>'
+      : `<div class="vide">${k && classErr[k] ? 'Classement indisponible : ' + esc(classErr[k]) : comp === 'france' && !k && calErr.france ? 'Compétitions du XV de France indisponibles : ' + esc(calErr.france) : 'Chargement…'}</div>`;
   } else {
     h += sectionProchains();
     if (matchs) {
@@ -235,7 +268,11 @@ function render() {
     }
     h += sectionDerniers();
   }
-  if (!figer) { $('#out').innerHTML = h; if (vue === 'calendrier') brancherCalendrier(); }
+  if (!figer) {
+    $('#out').innerHTML = h;
+    if (vue === 'calendrier') brancherCalendrier();
+    $('#selLigue')?.addEventListener('change', e => { ligueClass = +e.target.value; render(); if (!classements[cleClass()]) majClassement(); });
+  }
 
   const nb = matchs ? Object.values(matchs).flat().filter(m => m.status === 'live').length : 0;
   const heure = maj ? maj.toLocaleTimeString('fr-FR') : '';

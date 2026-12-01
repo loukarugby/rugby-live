@@ -100,7 +100,9 @@ function choisir(donnees, entree) {
   const champs = entree.champs || CHAMPS;
   const tous = [], vus = new Set();
   for (const [comp, liste] of Object.entries(donnees)) for (const m of liste) if (!vus.has(m.id)) { vus.add(m.id); tous.push({ ...m, comp }); }
-  const direct = tous.filter(m => m.status === 'live' && (champs.includes(m.comp) || favs.some(f => joue(m, f))));
+  // Le groupe "france" contient aussi les matchs des autres équipes des compétitions du XV de France : ils ne comptent
+  // pour la case « XV de France » que s'ils sont ceux de la France (m.fr).
+  const direct = tous.filter(m => m.status === 'live' && ((champs.includes(m.comp) && (m.comp !== 'france' || m.fr)) || favs.some(f => joue(m, f))));
   // Le match suivi vient de se terminer : on envoie son score final (une seule fois)
   const d = entree.dernier;
   if (d && !d.fini) {
@@ -113,11 +115,14 @@ function choisir(donnees, entree) {
   return m ? { m, autres: direct.length - 1, nb: direct.length } : null;
 }
 
+// Présentation : le TITRE dit où en est le match (court, jamais coupé) ; le CORPS affiche une ligne par équipe
+// avec son score, sur plusieurs lignes : les noms longs (« Bordeaux-Bègles ») et les scores restent lisibles.
 function charge(m, autres, sonore, nb) {
   const aussi = autres > 0 ? `+${autres} autre${autres > 1 ? 's' : ''} match${autres > 1 ? 's' : ''} en direct` : null;
+  const etat = m.status === 'live' ? `🔴 ${m.label || 'En direct'}` : '🏁 Terminé';
   return {
-    title: `🏉 ${m.home} ${m.scoreHome} - ${m.scoreAway} ${m.away}`,
-    body: [m.status === 'live' ? m.label : 'Match terminé', m.league, aussi].filter(Boolean).join(' · '),
+    title: [etat, m.league].filter(Boolean).join(' · '),
+    body: [`${m.home} — ${m.scoreHome}`, `${m.away} — ${m.scoreAway}`, aussi].filter(Boolean).join('\n'),
     tag: 'rugby-live',        // même tag = la nouvelle notification remplace l'ancienne
     silent: !sonore,          // mises à jour de score : discrètes ; début et fin de match : avec son/vibration
     renotify: sonore,

@@ -14,8 +14,9 @@ const etat = [
   { competition: 'prod2', league: 'Pro D2', home: 'Perpignan', away: 'Biarritz', sh: 19, sa: 22, status: 'live', min: 67, start: dans(-67) },
   { competition: 'prod2', league: 'Pro D2', home: 'Provence Rugby', away: 'Oyonnax', sh: 27, sa: 10, status: 'ft', start: dans(-160) },
   { competition: 'prod2', league: 'Pro D2', home: 'Vannes', away: 'Colomiers', sh: 0, sa: 0, status: 'up', start: dans(120) },
-  { competition: 'france', league: 'Tournoi des Six Nations', home: 'France', away: 'Irlande', sh: 28, sa: 22, status: 'ft', start: dans(-200) },
-  { competition: 'france', league: 'Tournée d’été', home: 'Nouvelle-Zélande', away: 'France', sh: 21, sa: 18, status: 'live', min: 49, start: dans(-49) },
+  { competition: 'france', league: 'Six Nations', ligueId: 51, home: 'France', away: 'Irlande', sh: 28, sa: 22, status: 'ft', start: dans(-200) },
+  { competition: 'france', league: 'Six Nations', ligueId: 51, home: 'Angleterre', away: 'Italie', sh: 12, sa: 9, status: 'live', min: 61, start: dans(-61) },
+  { competition: 'france', league: 'Six Nations', ligueId: 51, home: 'Écosse', away: 'Pays de Galles', sh: 0, sa: 0, status: 'up', start: dans(180) },
 ];
 
 async function getMatchs() {
@@ -27,7 +28,7 @@ async function getMatchs() {
       if (m.min > 80) { m.min = 1; m.sh = 0; m.sa = 0; } // on "relance" un match pour la démo
     }
     out[m.competition].push(avecLogos({
-      id: i, league: m.league, home: m.home, away: m.away,
+      id: i, league: m.league, ligueId: m.ligueId, fr: m.home === 'France' || m.away === 'France' || undefined, home: m.home, away: m.away,
       scoreHome: m.sh, scoreAway: m.sa, status: m.status, start: m.start,
       label: m.status === 'live' ? `${m.min}’` : m.status === 'ft' ? 'Terminé' : 'À venir',
     }));
@@ -44,11 +45,21 @@ async function getCalendrier(groupe) {
   const maintenant = Date.now(), jour = 86400e3;
   const saison = new Date().getUTCFullYear();
   if (groupe === 'france') {
-    const f = (i, adv, ligue, dec, home) => {
-      const start = new Date(maintenant + dec * jour).toISOString(), fini = dec < 0;
-      return { id: `f-${i}`, league: ligue, home: home ? 'France' : adv, away: home ? adv : 'France', scoreHome: fini ? 30 - i * 3 : 0, scoreAway: fini ? 20 + i : 0, status: fini ? 'ft' : 'up', label: fini ? 'Terminé' : 'À venir', start };
+    // Deux compétitions : les tests d'automne (tournoi complet) et le Six Nations (tous les matchs des 6 nations)
+    const m = (id, ligueId, ligue, home, away, dec, h = 20) => {
+      const d = new Date(maintenant + dec * jour); d.setUTCHours(h, 0, 0, 0);
+      const fini = d.getTime() < maintenant;
+      return { id, ligueId, league: ligue, home, away, scoreHome: fini ? 14 + (id.length * 3) % 20 : 0, scoreAway: fini ? 9 + (id.length * 5) % 17 : 0, status: fini ? 'ft' : 'up', label: fini ? 'Terminé' : 'À venir', start: d.toISOString(), fr: home === 'France' || away === 'France' || undefined };
     };
-    return { saison, matchs: [f(1, 'Australie', 'Tournée d’automne', -12, true), f(2, 'Afrique du Sud', 'Tournée d’automne', -5, true), f(3, 'Irlande', 'Six Nations', 70, false), f(4, 'Italie', 'Six Nations', 84, true)].map(avecLogos) };
+    const A = 'Tests d’automne', S = 'Six Nations';
+    return {
+      saison, ligues: [{ id: 77, name: A, season: saison, complet: true }, { id: 51, name: S, season: saison + 1, complet: true }],
+      matchs: [
+        m('a1', 77, A, 'France', 'Australie', -12), m('a2', 77, A, 'Irlande', 'Nouvelle-Zélande', -12, 15), m('a3', 77, A, 'France', 'Afrique du Sud', -5), m('a4', 77, A, 'Angleterre', 'Argentine', -5, 15),
+        m('s1', 51, S, 'Irlande', 'France', 70), m('s2', 51, S, 'Italie', 'Angleterre', 70, 15), m('s3', 51, S, 'Écosse', 'Pays de Galles', 71, 15),
+        m('s4', 51, S, 'France', 'Italie', 84), m('s5', 51, S, 'Angleterre', 'Irlande', 84, 15), m('s6', 51, S, 'Pays de Galles', 'Écosse', 85, 15),
+      ].map(avecLogos),
+    };
   }
   const noms = EQUIPES[groupe], n = noms.length / 2, matchs = [];
   for (let j = 0; j < 12; j++) {                       // 12 journées, une par semaine ; les 7 premières sont jouées
@@ -77,6 +88,13 @@ async function getClassements() {
   };
 }
 
-const getClassement = async cle => (await getClassements())[cle];
+const getClassement = async cle => (await classementsAvecLogos(cle));
+const classementsAvecLogos = async cle => (await classementBrut(cle)).map(r => ({ ...r, logo: r.equipe === 'Clermont' ? undefined : logo(r.equipe) }))  // Clermont sans logo : teste le repli par les matchs;
+const classementBrut = async cle => {
+  if (cle === 'ligue-51') return (await getClassements()).sixnations;
+  if (/^ligue-/.test(cle)) return []; // tests d'automne : pas de classement
+  return (await getClassements())[cle];
+};
 
-module.exports = { getMatchs, getCalendrier, getClassement };
+// Le serveur nous communique les compétitions du XV de France (inutile avec des données fictives)
+module.exports = { getMatchs, getCalendrier, getClassement, definirLiguesFrance() {} };
